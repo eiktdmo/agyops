@@ -132,7 +132,7 @@ def open_in_agymol(mol_path: str) -> bool:
 def open_in_agyfiles(folder_path: str) -> bool:
     if send_ipc(AGYFILES_IPC, {"action": "open", "path": folder_path}):
         return True
-    cmd = _find_companion_cmd("agyfiles", "AGYFILES_DIR", "agyfiles", ["target", "release", "agyfiles"])
+    cmd = _find_companion_cmd("agyfiles", "AGYFILES_DIR", "agyfiles", ["qt_ui", "agyfiles_qt.py"])
     if not cmd:
         return False
     subprocess.Popen(cmd + [folder_path], env=clean_subprocess_env(), start_new_session=True)

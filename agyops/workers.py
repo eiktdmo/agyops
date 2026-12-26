@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -35,11 +36,15 @@ class ClusterPollWorker(QThread):
             if self.isInterruptionRequested():
                 break
             try:
+                if cl.scheduler == "local":
+                    self.jobs_ready.emit(cl.name, [], "local", 0)
+                    continue
                 if cl.scheduler == "pbs":
-                    q_cmd = "qstat -a 2>/dev/null || true"
+                    q_cmd = 'qstat -a -u "$USER" 2>/dev/null || true'
                 else:
                     q_cmd = "squeue -u $USER -h -o '%i|%j|%T|%M|%P|%Z' 2>/dev/null || true"
-                remote_cmd = f"{q_cmd}; echo '___AGYOPS_DF___'; df -h {cl.remote_path} 2>/dev/null || true"
+                q_path = shlex.quote(cl.remote_path or "~")
+                remote_cmd = f"{q_cmd}; echo '___AGYOPS_DF___'; df -Ph {q_path} 2>/dev/null || true"
                 res = subprocess.run(
                     cl.ssh_base_cmd(connect_timeout=6) + [remote_cmd],
                     capture_output=True,
@@ -118,8 +123,9 @@ class LogTailWorker(QThread):
                 tail = "\n".join(content.splitlines()[-self._lines :])
                 rep = diagnose_qm_log(content)
             else:
+                safe_lines = max(1, min(int(self._lines), 2000))
                 res = subprocess.run(
-                    self._cluster.ssh_base_cmd(connect_timeout=6) + [f"tail -n {self._lines} '{self._path}'"],
+                    self._cluster.ssh_base_cmd(connect_timeout=6) + [f"tail -n {safe_lines} {shlex.quote(self._path)}"],
                     capture_output=True,
                     text=True,
                     errors="replace",

@@ -78,7 +78,7 @@ def build_smart_harvest_rsync_cmd(
     """Build an rsync command that harvests lightweight QM outputs while skipping multi-GB scratch."""
     src = f"{ssh_target}:{remote_dir.rstrip('/')}/"
     dst = f"{str(Path(local_dir)).rstrip('/')}/"
-    cmd = ["rsync", "-az", "--prune-empty-dirs"]
+    cmd = ["rsync", "-az", "-s", "--prune-empty-dirs"]
     if dry_run:
         cmd.append("--dry-run")
     cmd.extend(["-e", f"ssh -p {int(port)} -o BatchMode=yes -o ConnectTimeout=8"])
@@ -180,11 +180,16 @@ def parse_qstat_output(text: str, cluster_name: str) -> list[ClusterJob]:
 
 
 def parse_df_quota(text: str) -> tuple[str, int]:
-    """Parse `df -h <path>` output and return (summary_text, percent_used)."""
+    """Parse `df -Ph <path>` (or wrapped `df -h`) output and return (summary_text, percent_used)."""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if len(lines) < 2:
         return ("Unknown", 0)
-    cols = lines[-1].split()
+    # Join wrapped 2-line NFS/Lustre mount rows (when last line lacks filesystem column)
+    last_cols = lines[-1].split()
+    if len(lines) >= 3 and len(last_cols) < 6 and len(lines[-2].split()) == 1:
+        cols = lines[-2].split() + last_cols
+    else:
+        cols = last_cols
     pct = 0
     for c in cols:
         if c.endswith("%") and c[:-1].isdigit():
@@ -225,6 +230,25 @@ def diagnose_qm_log(log_text: str) -> DoctorReport:
                         imag_count += 1
                 except ValueError:
                     pass
+
+    # Check normal termination first so earlier non-fatal SCF warnings on converged runs don't false-alarm
+    if "orca terminated normally" in low or "normal termination of gaussian" in low:
+        if imag_count > 0:
+            return DoctorReport(
+                status="WARNING",
+                engine=engine,
+                summary=f"Terminated normally with {imag_count} imaginary frequency(ies)",
+                last_energy=last_energy,
+                imag_freqs=imag_count,
+                suggestions=("If seeking a minimum, displace along the imaginary mode and re-optimize",),
+            )
+        return DoctorReport(
+            status="CONVERGED",
+            engine=engine,
+            summary="Terminated normally",
+            last_energy=last_energy,
+            imag_freqs=0,
+        )
 
     # Error patterns
     if "scf not converged" in low or "error termination via lnk1e" in low and "l502" in low:

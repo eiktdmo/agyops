@@ -414,11 +414,17 @@ class AgyOpsMainWindow(QMainWindow):
             self._prev_states[key] = j.state
 
         if quota_pct >= 90:
-            send_desktop_notification(
-                f"AgyOps: Scratch Quota Warning ({cluster_name})",
-                f"{quota_text} — consider cleaning .gbw/.chk scratch files.",
-                urgency="critical",
-            )
+            if not hasattr(self, "_quota_alerted"):
+                self._quota_alerted: set[str] = set()
+            if cluster_name not in self._quota_alerted:
+                self._quota_alerted.add(cluster_name)
+                send_desktop_notification(
+                    f"AgyOps: Scratch Quota Warning ({cluster_name})",
+                    f"{quota_text} — consider cleaning .gbw/.chk scratch files.",
+                    urgency="critical",
+                )
+        elif hasattr(self, "_quota_alerted"):
+            self._quota_alerted.discard(cluster_name)
 
         self._jobs_by_cluster[cluster_name] = jobs
         self._quotas[cluster_name] = (quota_text, quota_pct)
@@ -456,8 +462,19 @@ class AgyOpsMainWindow(QMainWindow):
         clusters = self.store.list_remotes()
         if not clusters:
             return
-        row = self.remotes_table.currentRow()
-        cl = clusters[row] if 0 <= row < len(clusters) else clusters[0]
+        cl = clusters[0]
+        # Prefer the cluster of the selected job row when on Fleet tab
+        j_row = self.jobs_table.currentRow()
+        if 0 <= j_row < self.jobs_table.rowCount():
+            c_item = self.jobs_table.item(j_row, 0)
+            if c_item and c_item.text():
+                match = next((c for c in clusters if c.name == c_item.text()), None)
+                if match is not None:
+                    cl = match
+        else:
+            row = self.remotes_table.currentRow()
+            if 0 <= row < len(clusters):
+                cl = clusters[row]
         local_dir = Path(cl.local_harvest_dir or (Path.home() / "HPC_Harvest" / cl.name))
         worker = SmartHarvestWorker(cl, local_dir, parent=self)
         worker.harvest_done.connect(

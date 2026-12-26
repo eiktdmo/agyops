@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -19,6 +20,10 @@ def shared_remotes_path() -> Path:
     override = os.environ.get("AGYAPPS_REMOTES_PATH")
     if override:
         return Path(override)
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "agyapps" / "remotes.json"
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
     return base / "agyapps" / "remotes.json"
@@ -52,12 +57,27 @@ class RemoteCluster:
             f"ConnectTimeout={connect_timeout}",
             "-p",
             str(self.port),
-            self.ssh_target,
         ]
+        if os.name != "nt":
+            cm_dir = Path.home() / ".cache" / "agyops"
+            try:
+                cm_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(cm_dir, 0o700)
+            except OSError:
+                pass
+            cmd.extend([
+                "-o", "ControlMaster=auto",
+                "-o", "ControlPersist=10m",
+                "-o", f"ControlPath={cm_dir / 'cm_%C'}",
+            ])
+        id_file = str(self.extra.get("identity_file") or "").strip()
+        if id_file and os.path.isfile(os.path.expanduser(id_file)):
+            cmd.extend(["-i", os.path.expanduser(id_file), "-o", "IdentitiesOnly=yes"])
+        cmd.extend(["--", self.ssh_target])
         return cmd
 
     def to_dict(self) -> dict[str, Any]:
-        out = dict(self.extra)
+        out = {k: v for k, v in self.extra.items() if k != "password"}
         out.update(
             {
                 "name": self.name,
@@ -76,7 +96,7 @@ class RemoteCluster:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RemoteCluster":
-        known = {"name", "protocol", "host", "user", "port", "remote_path", "use_slurm", "scheduler", "local_harvest_dir"}
+        known = {"name", "protocol", "host", "user", "port", "remote_path", "use_slurm", "scheduler", "local_harvest_dir", "password"}
         extra = {k: v for k, v in data.items() if k not in known}
         use_slurm = bool(data.get("use_slurm", data.get("scheduler", "slurm") == "slurm"))
         scheduler = str(data.get("scheduler", "slurm" if use_slurm else "pbs"))
@@ -108,7 +128,9 @@ class VpnProfile:
             {
                 "name": self.name,
                 "kind": self.kind,
+                "protocol": self.kind,
                 "command": self.command,
+                "connect_cmd": self.command,
                 "disconnect_command": self.disconnect_command,
             }
         )
@@ -116,12 +138,12 @@ class VpnProfile:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "VpnProfile":
-        known = {"name", "kind", "command", "disconnect_command"}
+        known = {"name", "kind", "protocol", "command", "connect_cmd", "disconnect_command"}
         extra = {k: v for k, v in data.items() if k not in known}
         return cls(
             name=str(data.get("name", "VPN")),
-            kind=str(data.get("kind", "script")),
-            command=str(data.get("command", "")),
+            kind=str(data.get("kind") or data.get("protocol") or "script"),
+            command=str(data.get("command") or data.get("connect_cmd") or ""),
             disconnect_command=str(data.get("disconnect_command", "")),
             extra=extra,
         )
@@ -149,7 +171,7 @@ class SharedRemotesStore:
 
     def _write_raw(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         try:
             os.chmod(tmp, 0o600)
@@ -159,7 +181,11 @@ class SharedRemotesStore:
 
     def list_remotes(self) -> list[RemoteCluster]:
         raw = self._read_raw()
-        return [RemoteCluster.from_dict(r) for r in raw.get("remotes", []) if isinstance(r, dict)]
+        return [
+            RemoteCluster.from_dict(r)
+            for r in raw.get("remotes", [])
+            if isinstance(r, dict) and str(r.get("protocol", "sshfs")).lower() != "ftp"
+        ]
 
     def upsert_remote(self, cluster: RemoteCluster) -> None:
         raw = self._read_raw()
@@ -291,12 +317,13 @@ def discover_system_vpns() -> list[VpnProfile]:
                     continue
                 name, ctype = line.rsplit(":", 1)
                 if ctype in ("vpn", "wireguard"):
+                    q_name = shlex.quote(name)
                     found.append(
                         VpnProfile(
                             name=name,
                             kind="nmcli",
-                            command=f"nmcli connection up '{name}'",
-                            disconnect_command=f"nmcli connection down '{name}'",
+                            command=f"nmcli connection up {q_name}",
+                            disconnect_command=f"nmcli connection down {q_name}",
                         )
                     )
         except Exception:

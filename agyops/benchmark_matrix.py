@@ -100,7 +100,10 @@ def scan_benchmark_campaign(campaign_root: Path) -> tuple[list[str], list[str], 
         for mb_dir in sorted(p for p in mol_dir.iterdir() if p.is_dir()):
             mb_name = mb_dir.name
             methods_set.add(mb_name)
-            logs = sorted(list(mb_dir.glob("*.out")) + list(mb_dir.glob("*.log")))
+            logs = sorted(
+                [p for p in mb_dir.glob("*.out") if not p.name.endswith(".slurm.out")]
+                + list(mb_dir.glob("*.log"))
+            )
             if not logs:
                 cells[(mol_name, mb_name)] = MatrixCell(mol_name, mb_name, "MISSING")
                 continue

@@ -48,7 +48,9 @@ def main(argv: list[str] | None = None) -> int:
             Path(match.local_harvest_dir or (Path.home() / "HPC_Harvest" / match.name)),
             port=match.port,
         )
-        print(" ".join(cmd))
+        import shlex
+
+        print(shlex.join(cmd))
         return 0
 
     configure_linux_display_platform()
@@ -70,7 +72,12 @@ def main(argv: list[str] | None = None) -> int:
 
         app.setWindowIcon(QIcon(str(_icon_path)))
     win = AgyOpsMainWindow(store=store)
-    if not args.tray:
+    if args.tray:
+        from PyQt6.QtWidgets import QSystemTrayIcon
+
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            win.show()
+    else:
         win.show()
     return app.exec()
 
